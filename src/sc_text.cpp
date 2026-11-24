@@ -26,7 +26,7 @@
 #include <vector>
 
 #include <sc/web/html_entities.h>
-#include <sc/core/ip_endpoint.h>
+#include <sc/net/ip_endpoint.h>
 #include <nlohmann/json.hpp>
 #include <sc/http/client.h>
 #include <sc/mime/mime.h>

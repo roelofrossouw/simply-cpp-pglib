@@ -734,7 +734,7 @@ namespace {
                 bytes.assign(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
                 if (file.bad()) throw std::runtime_error("couldn't be read");
             }
-            const auto codec = sc::compression::detect(bytes);
+            const auto codec = sc::archive::detect(bytes);
             if (packed == packing::gzip && (!codec || codec->name() != "gzip")) throw std::invalid_argument("it isn't gzipped");
             if (codec) bytes = codec->decompress(bytes);
             if (bytes.size() >= MaxAllocHugeSize) throw std::runtime_error("it's too big to read");
@@ -1061,7 +1061,7 @@ namespace {
                 for (int i = 0; i < count; ++i) archive.add(data[i].name, sc::office::csv::bytes(csv_of(data[i]), {.delimiter = delimiter}));
                 archive.close();
             } else if (packed == packing::gzip || std::string_view{path}.ends_with(".gz")) {
-                const auto packed = sc::compression::gzip{}.compress(sc::office::csv::bytes(csv_of(data[0]), {.delimiter = delimiter}));
+                const auto packed = sc::archive::gzip{}.compress(sc::office::csv::bytes(csv_of(data[0]), {.delimiter = delimiter}));
                 std::ofstream file{path, std::ios::binary | std::ios::trunc};
                 if (!file) throw std::runtime_error(std::string{"can't be written: "} + strerror(errno));
                 file.write(packed.data(), static_cast<std::streamsize>(packed.size()));
