@@ -18,7 +18,7 @@ namespace sc_pglib {
 
     // Where the file functions also let a role without pg_read_server_files read (not write): the efile
     // folders on each storage tier. Compiled in, as output_folder.
-    inline constexpr const char *efile_folders[] = {"/var/www/data/efile", "/var/www/nvmedata/efile", "/var/www/olddata/efile"};
+    inline constexpr const char *efile_folders[] = {"/var/www/data/efile", "/var/www/olddata/efile"};
 
     // A file's place in root, checked as the paths below are (absolute, root or below it, no empty, "."
     // or ".." parts), with no symbolic link on the way: none of the folders below root, nor the file

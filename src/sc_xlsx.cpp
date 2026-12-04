@@ -39,7 +39,7 @@
 //
 // Reading is as COPY from a file (superusers and pg_read_server_files anywhere, an absolute path), and
 // every role in /var/www/data/output and below, as writing, and also in the efile folders on each storage
-// tier (/var/www/{data,nvmedata,olddata}/efile) and below.
+// tier (/var/www/{data,olddata}/efile) and below.
 //
 // Writing works in three steps, as pg_glue.h has it: the arguments read and checked (C++), the queries
 // run through SPI into plain data (PostgreSQL, which may raise), then the workbook made and
