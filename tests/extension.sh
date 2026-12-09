@@ -60,7 +60,7 @@ if [ "$major" -ge 18 ]; then
     check_extension=1
 else
     echo "PostgreSQL $major: running the extension scripts directly (CREATE EXTENSION of an uninstalled extension needs 18)"
-    for step in sc_pglib--1.0.sql sc_pglib--1.0--1.1.sql sc_pglib--1.1--1.2.sql sc_pglib--1.2--1.3.sql sc_pglib--1.3--1.4.sql sc_pglib--1.4--1.5.sql sc_pglib--1.5--1.6.sql sc_pglib--1.6--1.7.sql sc_pglib--1.7--1.8.sql sc_pglib--1.8--1.9.sql sc_pglib--1.9--1.10.sql sc_pglib--1.10--1.11.sql sc_pglib--1.11--1.12.sql sc_pglib--1.12--1.13.sql sc_pglib--1.13--1.14.sql sc_pglib--1.14--1.15.sql sc_pglib--1.15--1.16.sql sc_pglib--1.16--1.17.sql sc_pglib--1.17--1.18.sql; do
+    for step in sc_pglib--1.0.sql sc_pglib--1.0--1.1.sql sc_pglib--1.1--1.2.sql sc_pglib--1.2--1.3.sql sc_pglib--1.3--1.4.sql sc_pglib--1.4--1.5.sql sc_pglib--1.5--1.6.sql sc_pglib--1.6--1.7.sql sc_pglib--1.7--1.8.sql sc_pglib--1.8--1.9.sql sc_pglib--1.9--1.10.sql sc_pglib--1.10--1.11.sql sc_pglib--1.11--1.12.sql sc_pglib--1.12--1.13.sql sc_pglib--1.13--1.14.sql sc_pglib--1.14--1.15.sql sc_pglib--1.15--1.16.sql sc_pglib--1.16--1.17.sql sc_pglib--1.17--1.18.sql sc_pglib--1.18--1.19.sql; do
         sed -e '/^\\echo/d' -e "s|MODULE_PATHNAME|$library|g" "$sql_dir/$step" | psql_run
     done
     check_extension=0
@@ -92,6 +92,31 @@ check "1000000" "select length(sc_base64_decode(sc_base64_encode(repeat('x', 100
 check "~ERROR:  Invalid base64 (size)" "select sc_base64_decode('SGVsbG8')"
 check "~ERROR:  Invalid base64 character" "select sc_base64_decode('!!!!')"
 check "alive" "select 'alive'"
+
+# --- XML and PHP serialize() as JSON ---
+soap='<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><R xmlns="urn:r" xmlns:i="http://www.w3.org/2001/XMLSchema-instance"><Id>04012345</Id><Nil i:nil="true"/><Ok>true</Ok><Item>1</Item><Item>2.50</Item><Unit u="mm">12</Unit></R></s:Body></s:Envelope>'
+check '{"R":{"Id":"04012345","Nil":null,"Ok":"true","Item":["1","2.50"],"Unit":{"@u":"mm","#text":"12"}}}' "select sc_xml_to_json('$soap'::xml)"
+check '{"R":{"Id":"04012345","Nil":null,"Ok":"true","Item":["1","2.50"],"Unit":{"@u":"mm","#text":"12"}}}' "select sc_xml_to_json('$soap'::text)"
+check '{"R": {"Id": "04012345", "Ok": "true", "Nil": null, "Item": ["1", "2.50"], "Unit": {"@u": "mm", "#text": "12"}}}' "select sc_xml_to_jsonb('$soap'::xml)"
+check 't' "select sc_xml_to_jsonb('$soap'::text) = sc_xml_to_json('$soap'::text)::jsonb"
+check '{"Id": "04012345", "Ok": true, "Nil": null, "Item": [1, 2.50], "Unit": {"@u": "mm", "#text": 12}}' "select sc_xml_to_jsonb('$soap', '{\"root\": \"R\", \"types\": true}')"
+check '{"Envelope":{"Body":{"R":{"Id":["04012345"],"Nil":null,"Ok":"true","Item":["1","2.50"],"Unit":{"@u":"mm","#text":"12"}}}}}' "select sc_xml_to_json('$soap', '{\"soap\": false, \"arrays\": [\"Id\"]}')"
+check '{"s:Body":{"R":"1"}}' "select sc_xml_to_json('<s:Envelope xmlns:s=\"urn:s\"><s:Body><R>1</R></s:Body></s:Envelope>', '{\"root\": \"Envelope\", \"prefixes\": true}')"
+check 'null' "select sc_xml_to_jsonb('<a/>', '{\"root\": \"missing\"}')"
+check '{"a": "café"}' "select sc_xml_to_jsonb('<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>café</a>'::text)"
+check '~ERROR:  sc_xml_to_jsonb: sc::web: ' "select sc_xml_to_jsonb('<a><b></a>')"
+check 't' "select sc_xml_to_jsonb('<a><b></a>', '{\"on_error\": \"null\"}') is null"
+check 't' "select sc_xml_to_jsonb('<a/>'::text, null) is null and sc_xml_to_jsonb(null::text) is null"
+check '~unknown option colour' "select sc_xml_to_jsonb('<a/>', '{\"colour\": 1}')"
+check '~types must be true or false' "select sc_xml_to_jsonb('<a/>', '{\"types\": 1}')"
+check '~on_error must be' "select sc_xml_to_jsonb('<a><b></a>', '{\"on_error\": \"skip\"}')"
+check '~unknown option root' "select sc_php_unserialize('N;', '{\"root\": \"x\"}')"
+check '{"k": [1, 2.5, true, null, "x"]}' "select sc_php_unserialize('a:1:{s:1:\"k\";a:5:{i:0;i:1;i:1;d:2.5;i:2;b:1;i:3;N;i:4;s:1:\"x\";}}')"
+check '~ERROR:  sc_php_unserialize: sc::web: not PHP serialize() text' "select sc_php_unserialize('x')"
+check 't' "select sc_php_unserialize('x', '{\"on_error\": \"null\"}') is null"
+# base64(gzcompress('a:1:{s:6:"Result";a:1:{s:8:"response";s:8:"<a>1</a>";}}')), as PHP writes it
+check '"1"' "select sc_xml_to_jsonb(sc_php_unserialize_gz('eJxLtDK0qi62MrNSCkotLs0pUbJOhIhYWCkVpRYX5OcVpypZg7k2iXaGNvqJdkrWtbUA3eIQ2Q==') -> 'Result' ->> 'response', '{\"root\": \"a\"}')"
+check '~not gzcompress' "select sc_php_unserialize_gz('aGVsbG8=')"
 
 # --- Redis ---
 # session <sql on stdin>: runs it in one session (so it shares the cached Redis clients), with
@@ -660,15 +685,15 @@ else
 fi
 
 if [ "$check_extension" = 1 ]; then
-    check "sc_pglib|1.18" "select extname, extversion from pg_extension where extname = 'sc_pglib'"
+    check "sc_pglib|1.19" "select extname, extversion from pg_extension where extname = 'sc_pglib'"
     check "" "set client_min_messages = warning; drop extension sc_pglib cascade"
-    check "f" "select exists (select 1 from pg_proc where proname like 'sc_base64%' or proname like 'sc_redis%' or proname like 'sc_firebase%' or proname in ('sc_xlsx', 'sc_read_xlsx', 'sc_mkdir', 'sc_xlsx_sheets', 'sc_csv', 'sc_read_csv', 'sc_csvzip', 'sc_read_csvzip', 'sc_csvgz', 'sc_read_csvgz', 'sc_move', 'sc_list_files', 'sc_remove_log', 'sc_fsc_emv', 'sc_fsc_solve_risk_prem', 'sc_oneweb', 'sc_oneweb_config', 'sc_html_encode', 'sc_html_decode', 'sc_uri_encode', 'sc_reverse_dns', 'sc_read_dsn', 'sc_read_text', 'sc_write_text', 'sc_http_get'))"
+    check "f" "select exists (select 1 from pg_proc where proname like 'sc_base64%' or proname like 'sc_redis%' or proname like 'sc_firebase%' or proname in ('sc_xlsx', 'sc_read_xlsx', 'sc_mkdir', 'sc_xlsx_sheets', 'sc_csv', 'sc_read_csv', 'sc_csvzip', 'sc_read_csvzip', 'sc_csvgz', 'sc_read_csvgz', 'sc_move', 'sc_list_files', 'sc_remove_log', 'sc_fsc_emv', 'sc_fsc_solve_risk_prem', 'sc_oneweb', 'sc_oneweb_config', 'sc_html_encode', 'sc_html_decode', 'sc_uri_encode', 'sc_reverse_dns', 'sc_read_dsn', 'sc_read_text', 'sc_write_text', 'sc_http_get', 'sc_xml_to_json', 'sc_xml_to_jsonb', 'sc_php_unserialize', 'sc_php_unserialize_gz'))"
     # Updating from 1.0, as an existing database does.
     check "" "create extension sc_pglib version '1.0'"
     check "f" "select exists (select 1 from pg_proc where proname = 'sc_redis_get')"
     # 1.14 gives sc_firebase a handler, which PostgreSQL warns about (no foreign tables exist yet).
     check "~changing the foreign-data wrapper handler" "alter extension sc_pglib update"
-    check "sc_pglib|1.18" "select extname, extversion from pg_extension where extname = 'sc_pglib'"
+    check "sc_pglib|1.19" "select extname, extversion from pg_extension where extname = 'sc_pglib'"
     check "t" "select exists (select 1 from pg_foreign_data_wrapper where fdwname = 'sc_redis')"
     check "t" "select exists (select 1 from pg_foreign_data_wrapper where fdwname = 'sc_firebase')"
     check "7" "select count(*) from pg_proc where proname like 'sc_firebase_%' and proname not in ('sc_firebase_validator', 'sc_firebase_fdw_handler')"
@@ -683,6 +708,7 @@ if [ "$check_extension" = 1 ]; then
     check "2" "select count(*) from pg_proc where proname in ('sc_fsc_emv', 'sc_fsc_solve_risk_prem')"
     check "2" "select count(*) from pg_proc where proname in ('sc_oneweb', 'sc_oneweb_config')"
     check "8" "select count(*) from pg_proc where proname in ('sc_html_encode', 'sc_html_decode', 'sc_uri_encode', 'sc_reverse_dns', 'sc_read_dsn', 'sc_read_text', 'sc_write_text', 'sc_http_get')"
+    check "6" "select count(*) from pg_proc where proname in ('sc_xml_to_json', 'sc_xml_to_jsonb', 'sc_php_unserialize', 'sc_php_unserialize_gz') and provolatile = 'i' and proisstrict and proparallel = 's'"
 fi
 
 if [ "$failures" -ne 0 ]; then

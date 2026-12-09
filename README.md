@@ -472,6 +472,48 @@ SELECT sc_read_dsn('/var/www/data/output/dsn/1234.eml') ->> 'Status';
 SELECT sc_http_get('https://csv.webfleet.com/extern', '{"action": "showVideoLink"}') -> 'json';
 ```
 
+## XML and PHP serialize() as JSON (since 1.19)
+
+Stored SOAP replies (xml or text columns) as `jsonb`, by sc-web's `sc::web::xml_to_json`: the
+converter sc-phplib's `SC\Xml::toJson()` uses, so a reply converted in PHP when it arrives and an old
+row converted here are the same bytes. All are `IMMUTABLE STRICT PARALLEL SAFE`.
+
+| Function | Returns |
+|---|---|
+| `sc_xml_to_jsonb(document xml, options jsonb = '{}')` | `jsonb` |
+| `sc_xml_to_jsonb(document text, options jsonb = '{}')` | `jsonb` |
+| `sc_xml_to_json(document xml\|text, options jsonb = '{}')` | `json`: the converter's text as it is (compact, keys in document order) |
+| `sc_php_unserialize(serialized text, options jsonb = '{}')` | `jsonb`: PHP's `serialize()` text, as `json_encode()` would have it |
+| `sc_php_unserialize_gz(data text, options jsonb = '{}')` | `jsonb`: the same for `base64(gzcompress(serialize(...)))` |
+
+- A SOAP Envelope (1.1 or 1.2) gives its Body's value; any other document is `{"Root": value}`.
+- Namespace prefixes go (`a:Name` is `"Name"`), and so do `xmlns` declarations.
+- An element with only text is that text, a string: `"04012345"` keeps its leading zero. Empty
+  (or only white space), or `i:nil="true"`: `null`.
+- Otherwise an object: `"@name"` for each attribute, each child element in the order it first
+  appears (an array when it's repeated), then `"#text"` for text beside elements.
+- The text is read in the database's encoding, whatever its XML declaration says.
+
+`options`: `soap` (true: an Envelope gives its Body), `root` (start at the first element with this
+name, at any depth; null when there's none), `arrays` (names that are always arrays), `types` (false:
+`true`/`false` and plain numbers such as `12.50` stay strings), `prefixes` (false), and `on_error`:
+`"error"` (the default) raises, `"null"` gives NULL, so a batch skips what isn't XML. A key it doesn't
+know is an error. The unserialize functions take `on_error` only.
+
+```sql
+SELECT sc_xml_to_jsonb(result) -> 'GetVehicleInfoResponse' -> 'GetVehicleInfoResult' ->> 'ApplicationID'
+  FROM vehicle.enatis_vehicle_data_raw;
+UPDATE vehicle.tu_value_lookup_raw SET doc = sc_xml_to_jsonb(response, '{"on_error": "null"}');
+SELECT sc_xml_to_jsonb(sc_php_unserialize_gz(result) -> 'Result' ->> 'response', '{"on_error": "null"}')
+  FROM vehicle.tu_value_lookup;
+SELECT sc_xml_to_jsonb('<a><b>1</b><b>2</b></a>', '{"types": true}');   -- {"a": {"b": [1, 2]}}
+```
+
+A 7.8 KB eNaTIS reply takes about 175 µs as `jsonb` (130 µs as `json`), a 4.5 KB AutoInsight
+reply about 90 µs, on one core of a build server (Xeon Silver 4509Y, PostgreSQL 18): 6,000 to
+11,000 replies a second a core. `xpath('//*', ...)` alone takes about 540 µs on the same eNaTIS
+replies.
+
 ## Redis
 
 `sc_pglib` talks to Redis (standalone or Cluster) through `sc::redis::client`, mainly
@@ -667,11 +709,11 @@ writes aren't undone when the transaction rolls back.
   because `ereport()` `longjmp()`s past destructors.
 - `sql/sc_pglib.control` and the `sql/sc_pglib--*.sql` scripts are what `CREATE
   EXTENSION` reads: `sc_pglib--1.0.sql` (base64) and the updates `1.0--1.1`
-  (Redis), `1.1--1.2` (`hmget`, `hgetall`), `1.2--1.3` (sets), `1.3--1.4` (`sc_xlsx`), `1.4--1.5` (`sc_read_xlsx`), `1.5--1.6` (sheets as rows, `sc_xlsx_sheets`) `1.6--1.7` (`sc_csv`, `sc_read_csv`), `1.7--1.8` (`sc_mkdir`), `1.8--1.9` (`sc_csvzip`, `sc_read_csvzip`), `1.9--1.10` (`sc_csvzip` with several files), `1.10--1.11` (`sc_xlsx` with formatting) `1.11--1.12` (CSV gzipped, in an encoding and added to an archive; `sc_move`, `sc_list_files`, `sc_remove_log`), `1.12--1.13` (Firebase), `1.13--1.14` (Firebase foreign tables) `1.14--1.15` (`sc_fsc_emv`, `sc_fsc_solve_risk_prem`) `1.15--1.16` (`sc_oneweb`, `sc_oneweb_config`) and `1.16--1.17` (`sc_csvgz`, `sc_read_csvgz`). They and the module install into the server's own directories
+  (Redis), `1.1--1.2` (`hmget`, `hgetall`), `1.2--1.3` (sets), `1.3--1.4` (`sc_xlsx`), `1.4--1.5` (`sc_read_xlsx`), `1.5--1.6` (sheets as rows, `sc_xlsx_sheets`) `1.6--1.7` (`sc_csv`, `sc_read_csv`), `1.7--1.8` (`sc_mkdir`), `1.8--1.9` (`sc_csvzip`, `sc_read_csvzip`), `1.9--1.10` (`sc_csvzip` with several files), `1.10--1.11` (`sc_xlsx` with formatting) `1.11--1.12` (CSV gzipped, in an encoding and added to an archive; `sc_move`, `sc_list_files`, `sc_remove_log`), `1.12--1.13` (Firebase), `1.13--1.14` (Firebase foreign tables) `1.14--1.15` (`sc_fsc_emv`, `sc_fsc_solve_risk_prem`) `1.15--1.16` (`sc_oneweb`, `sc_oneweb_config`), `1.16--1.17` (`sc_csvgz`, `sc_read_csvgz`), `1.17--1.18` (text, bounces and HTTP) and `1.18--1.19` (XML and PHP serialize() as JSON, `src/sc_xml.cpp`). They and the module install into the server's own directories
   (`pg_config --sharedir`/extension and `--pkglibdir`).
-- The extension version (`1.17`) is separate from the package version. A package
+- The extension version (`1.19`) is separate from the package version. A package
   update replaces the module in place; adding or changing SQL objects needs a new
-  extension version with an update script (`sc_pglib--1.17--1.18.sql`), after which
+  extension version with an update script (`sc_pglib--1.18--1.19.sql`), after which
   databases run `ALTER EXTENSION sc_pglib UPDATE`.
 
 ## Building
