@@ -7,15 +7,22 @@
 //   sc_xml_rows(xml|text, element text, options) -> setof jsonb  one row for each such element (1.20)
 //   sc_xml_is_xml(text) -> boolean                              well-formed XML (1.20)
 //   sc_json_to_xml(json|jsonb, options) -> text                 JSON as XML (1.20)
+//   sc_json_as_xml(json|jsonb, options) -> xml                  the same, as xml (1.21)
+//   sc_xml_value(xml|text, path text, options) -> text          one element's or attribute's text (1.21)
+//   sc_xml_keys(xml|text, options) -> table(path, type, count)  the JSON's keys, for a survey (1.21)
 //   sc_php_unserialize(text, options jsonb = '{}') -> jsonb    serialize()'s text as json_encode() has it
 //   sc_php_unserialize_gz(text, options jsonb = '{}') -> jsonb base64(gzcompress(serialize(...)))
 //
 // The XML options are sc::web::xml_json_options', xml_json_filter's and xml_json_shape's by name
 // (soap, root, arrays, types, prefixes; strip_empty, drop_keys, drop_values, null_values, trim,
 // nested_xml, string_keys, types as a list of keys; root_fallback, keep_keys, unwrap, rename,
-// attribute_prefix, text_key, attributes, date_only, pretty, max_bytes, max_depth), plus null_result
-// ("json": a JSON null; "null": SQL NULL) and on_error, "error" (the default) or "null", for a batch
-// that skips what can't be read. sc_json_to_xml's are sc::web::json_xml_options' (root, soap,
+// attribute_prefix, text_key, attributes, date_only, pretty, max_bytes, max_depth) and
+// xml_json_extra's (nocase, boolean_values as {"Y": true, ...}, boolean_keys, number_format,
+// number_keys, sort_keys; 1.21), plus null_result ("json": a JSON null; "null": SQL NULL) and
+// on_error: "error" (the default), "null" for a batch that skips what can't be read, or "message"
+// (to_json(b) and rows, 1.21) for {"error": "why"} in its place. sc_xml_value takes nocase, trim,
+// null_values and on_error ("error" or "null"); sc_xml_keys what sc_xml_to_jsonb does but
+// null_result and on_error "message". sc_json_to_xml's are sc::web::json_xml_options' (root, soap,
 // namespace, declaration, nil, attribute_prefix, text_key, pretty) and on_error. The text is read as
 // the database's (converted to UTF-8 first when that's another encoding), whatever its declaration says.
 
@@ -46,19 +53,24 @@ PG_FUNCTION_INFO_V1(sc_xml_to_jsonb);
 PG_FUNCTION_INFO_V1(sc_xml_rows);
 PG_FUNCTION_INFO_V1(sc_xml_is_xml);
 PG_FUNCTION_INFO_V1(sc_json_to_xml);
+PG_FUNCTION_INFO_V1(sc_json_as_xml);
+PG_FUNCTION_INFO_V1(sc_xml_value);
+PG_FUNCTION_INFO_V1(sc_xml_keys);
 PG_FUNCTION_INFO_V1(sc_php_unserialize);
 PG_FUNCTION_INFO_V1(sc_php_unserialize_gz);
 }
 
 namespace {
-    enum class kind { xml, rows, json_xml, php, php_gz };
+    enum class kind { xml, rows, json_xml, php, php_gz, value, keys };
 
     struct settings {
         sc::web::xml_json_options options;
         sc::web::xml_json_filter filter;
         sc::web::xml_json_shape shape;
+        sc::web::xml_json_extra extra;
         sc::web::json_xml_options to_xml;
         bool null_on_error = false;
+        bool message_on_error = false; // {"error": "why"} in its place
         bool null_result = false; // a JSON null result is SQL NULL
     };
 
@@ -68,7 +80,8 @@ namespace {
         try {
             const auto parsed = nlohmann::json::parse(json);
             if (!parsed.is_object()) throw std::invalid_argument{"options must be an object"};
-            const bool xml = what == kind::xml || what == kind::rows;
+            const bool xml = what == kind::xml || what == kind::rows || what == kind::keys;
+            const bool value_options = xml || what == kind::value; // what sc_xml_value takes too
             const bool to_xml = what == kind::json_xml;
             for (const auto &[name, value]: parsed.items()) {
                 const auto flag = [&](bool &target) {
@@ -98,8 +111,30 @@ namespace {
                     }
                 };
                 if (name == "on_error") {
-                    if (!value.is_string() || (value != "error" && value != "null")) throw std::invalid_argument{R"(on_error must be "error" or "null")"};
+                    const bool message = what == kind::xml || what == kind::rows;
+                    if (!value.is_string() || (value != "error" && value != "null" && (!message || value != "message")))
+                        throw std::invalid_argument{message ? R"(on_error must be "error", "null" or "message")" : R"(on_error must be "error" or "null")"};
                     s.null_on_error = value == "null";
+                    s.message_on_error = value == "message";
+                } else if (value_options && name == "nocase") {
+                    flag(s.extra.nocase);
+                } else if (xml && name == "boolean_values") {
+                    if (!value.is_object()) throw std::invalid_argument{R"(boolean_values must be an object: {"Y": true, "N": false, ...})"};
+                    s.extra.boolean_values.clear();
+                    for (const auto &[text_value, truth]: value.items()) {
+                        if (!truth.is_boolean()) throw std::invalid_argument{"boolean_values' values must be true or false"};
+                        s.extra.boolean_values.emplace_back(text_value, truth.get<bool>());
+                    }
+                } else if (xml && name == "boolean_keys") {
+                    list(s.extra.boolean_keys);
+                } else if (xml && name == "number_format") {
+                    if (!value.is_null() && (!value.is_string() || (value != "za" && value != "en")))
+                        throw std::invalid_argument{R"(number_format must be "za" or "en")"};
+                    s.extra.number_format = value.is_null() ? "" : value.get<std::string>();
+                } else if (xml && name == "number_keys") {
+                    list(s.extra.number_keys);
+                } else if (xml && name == "sort_keys") {
+                    flag(s.extra.sort_keys);
                 } else if (what == kind::xml && name == "null_result") {
                     if (!value.is_string() || (value != "json" && value != "null")) throw std::invalid_argument{R"(null_result must be "json" or "null")"};
                     s.null_result = value == "null";
@@ -113,7 +148,7 @@ namespace {
                     list(s.filter.string_keys);
                 } else if (xml && name == "strip_empty") {
                     flag(s.filter.strip_empty);
-                } else if (xml && name == "trim") {
+                } else if (value_options && name == "trim") {
                     flag(s.filter.trim);
                 } else if (xml && name == "nested_xml") {
                     flag(s.filter.nested_xml);
@@ -121,7 +156,7 @@ namespace {
                     list(s.filter.drop_keys);
                 } else if (xml && name == "drop_values") {
                     list(s.filter.drop_values);
-                } else if (xml && name == "null_values") {
+                } else if (value_options && name == "null_values") {
                     list(s.filter.null_values);
                 } else if (xml && name == "prefixes") {
                     flag(s.options.prefixes);
@@ -215,15 +250,35 @@ namespace {
             std::string out;
             switch (what) {
                 case kind::xml:
-                    out = sc::web::xml_to_json(input, s.options, s.filter, s.shape);
+                    out = sc::web::xml_to_json(input, s.options, s.filter, s.shape, s.extra);
                     if (s.null_result && out == "null") {
                         is_null = true;
                         return nullptr;
                     }
                     break;
                 case kind::rows:
-                    for (const auto &row: sc::web::xml_to_json_rows(input, element, s.options, s.filter, s.shape)) {
+                    for (const auto &row: sc::web::xml_to_json_rows(input, element, s.options, s.filter, s.shape, s.extra)) {
                         out += row;
+                        out += '\0';
+                        ++count;
+                    }
+                    break;
+                case kind::value: {
+                    const auto found = sc::web::xml_value(input, element, s.options, s.filter, s.extra);
+                    if (!found) {
+                        is_null = true;
+                        return nullptr;
+                    }
+                    out = *found;
+                    break;
+                }
+                case kind::keys:
+                    for (const auto &key: sc::web::xml_json_keys(input, s.options, s.filter, s.shape, s.extra)) {
+                        out += key.path;
+                        out += '\0';
+                        out += key.type;
+                        out += '\0';
+                        out += std::to_string(key.count);
                         out += '\0';
                         ++count;
                     }
@@ -244,7 +299,16 @@ namespace {
                 is_null = true;
                 return nullptr;
             }
-            error.set(what == kind::xml || what == kind::rows ? ERRCODE_INVALID_XML_DOCUMENT : ERRCODE_INVALID_PARAMETER_VALUE, ERROR, "%s: %s", function,
+            if (s.message_on_error) {
+                std::string out = sc::web::xml_json_error(problem.what());
+                if (what == kind::rows) {
+                    out += '\0';
+                    count = 1;
+                }
+                return sc_pglib::new_cstring(out, error);
+            }
+            const bool xml = what == kind::xml || what == kind::rows || what == kind::value || what == kind::keys;
+            error.set(xml ? ERRCODE_INVALID_XML_DOCUMENT : ERRCODE_INVALID_PARAMETER_VALUE, ERROR, "%s: %s", function,
                       problem.what());
         } catch (...) {
             error.set(ERRCODE_INTERNAL_ERROR, ERROR, "%s: unknown error", function);
@@ -295,6 +359,25 @@ namespace {
     }
 }
 
+namespace {
+    // JSON as XML, as text (xml is stored the same way); nullptr for a NULL result.
+    text *xml_of(FunctionCallInfo fcinfo, const char *function) {
+        const Oid type = get_fn_expr_argtype(fcinfo->flinfo, 0);
+        const char *json = type == JSONBOID ? jsonb_argument(fcinfo, 0, false) : nullptr;
+        const std::string_view input = json ? std::string_view{json} : text_argument(fcinfo, 0, true);
+        int count = 0;
+        char *xml = result_of(fcinfo, input, jsonb_argument(fcinfo, 1, true), {}, kind::json_xml, function, count);
+        return xml ? cstring_to_text(to_server(xml)) : nullptr;
+    }
+
+    // A text argument in UTF-8, as a C string.
+    const char *utf8_cstring(FunctionCallInfo fcinfo, const int n) {
+        const char *value = text_to_cstring(PG_GETARG_TEXT_PP(n));
+        if (GetDatabaseEncoding() != PG_UTF8) value = pg_server_to_any(value, static_cast<int>(std::strlen(value)), PG_UTF8);
+        return value;
+    }
+}
+
 // sc_xml_to_json(xml|text, options jsonb) -> json
 extern "C" Datum sc_xml_to_json(PG_FUNCTION_ARGS) {
     char *json = json_of(fcinfo, kind::xml, "sc_xml_to_json");
@@ -312,8 +395,7 @@ extern "C" Datum sc_xml_to_jsonb(PG_FUNCTION_ARGS) {
 // sc_xml_rows(xml|text, element text, options jsonb) -> setof jsonb
 extern "C" Datum sc_xml_rows(PG_FUNCTION_ARGS) {
     const std::string_view input = text_argument(fcinfo, 0, true);
-    const char *element = text_to_cstring(PG_GETARG_TEXT_PP(1));
-    if (GetDatabaseEncoding() != PG_UTF8) element = pg_server_to_any(element, static_cast<int>(std::strlen(element)), PG_UTF8);
+    const char *element = utf8_cstring(fcinfo, 1);
     int count = 0;
     char *rows = result_of(fcinfo, input, jsonb_argument(fcinfo, 2, true), element, kind::rows, "sc_xml_rows", count);
     InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC | MAT_SRF_BLESS);
@@ -337,13 +419,49 @@ extern "C" Datum sc_xml_is_xml(PG_FUNCTION_ARGS) {
 
 // sc_json_to_xml(json|jsonb, options jsonb) -> text. jsonb's keys are in its own order (shorter first).
 extern "C" Datum sc_json_to_xml(PG_FUNCTION_ARGS) {
-    const Oid type = get_fn_expr_argtype(fcinfo->flinfo, 0);
-    const char *json = type == JSONBOID ? jsonb_argument(fcinfo, 0, false) : nullptr;
-    const std::string_view input = json ? std::string_view{json} : text_argument(fcinfo, 0, true);
-    int count = 0;
-    char *xml = result_of(fcinfo, input, jsonb_argument(fcinfo, 1, true), {}, kind::json_xml, "sc_json_to_xml", count);
+    text *xml = xml_of(fcinfo, "sc_json_to_xml");
     if (!xml) PG_RETURN_NULL();
-    PG_RETURN_TEXT_P(cstring_to_text(to_server(xml)));
+    PG_RETURN_TEXT_P(xml);
+}
+
+// sc_json_as_xml(json|jsonb, options jsonb) -> xml: the same; what json_to_xml writes is well-formed
+// (a list as root: well-formed content), so it's stored as it is.
+extern "C" Datum sc_json_as_xml(PG_FUNCTION_ARGS) {
+    text *xml = xml_of(fcinfo, "sc_json_as_xml");
+    if (!xml) PG_RETURN_NULL();
+    PG_RETURN_POINTER(xml);
+}
+
+// sc_xml_value(xml|text, path text, options jsonb) -> text
+extern "C" Datum sc_xml_value(PG_FUNCTION_ARGS) {
+    const std::string_view input = text_argument(fcinfo, 0, true);
+    const char *path = utf8_cstring(fcinfo, 1);
+    int count = 0;
+    char *value = result_of(fcinfo, input, jsonb_argument(fcinfo, 2, true), path, kind::value, "sc_xml_value", count);
+    if (!value) PG_RETURN_NULL();
+    PG_RETURN_TEXT_P(cstring_to_text(to_server(value)));
+}
+
+// sc_xml_keys(xml|text, options jsonb) -> table(path text, type text, count integer)
+extern "C" Datum sc_xml_keys(PG_FUNCTION_ARGS) {
+    const std::string_view input = text_argument(fcinfo, 0, true);
+    int count = 0;
+    char *keys = result_of(fcinfo, input, jsonb_argument(fcinfo, 1, true), {}, kind::keys, "sc_xml_keys", count);
+    InitMaterializedSRF(fcinfo, 0);
+    ReturnSetInfo *result = reinterpret_cast<ReturnSetInfo *>(fcinfo->resultinfo);
+    for (int i = 0; keys && i < count; ++i) {
+        const char *path = keys;
+        keys += std::strlen(keys) + 1;
+        const char *type = keys;
+        keys += std::strlen(keys) + 1;
+        const int32 often = pg_strtoint32(keys);
+        keys += std::strlen(keys) + 1;
+        Datum values[3] = {PointerGetDatum(cstring_to_text(to_server(const_cast<char *>(path)))), PointerGetDatum(cstring_to_text(type)),
+                           Int32GetDatum(often)};
+        bool nulls[3] = {false, false, false};
+        tuplestore_putvalues(result->setResult, result->setDesc, values, nulls);
+    }
+    return static_cast<Datum>(0);
 }
 
 // sc_php_unserialize(text, options jsonb) -> jsonb

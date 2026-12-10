@@ -552,6 +552,28 @@ SELECT sc_xml_to_jsonb(response_xml, '{"root": "GetConvergedDataRequestResponse"
 SELECT sc_json_to_xml('{"GetInfo": {"Id": "04"}}'::json, '{"soap": true, "namespace": "http://tempuri.org/"}');
 ```
 
+Since 1.25 (extension 1.21) there are a few more options (sc-web's `xml_json_extra`), one value, a key
+survey and JSON as `xml`:
+
+| Option | Does |
+|---|---|
+| `nocase` | every pattern and path ignores ASCII case |
+| `boolean_values`, `boolean_keys` | `{"Y": true, "N": false}`: such text as booleans (under `boolean_keys` if any; never `string_keys`) |
+| `number_format`, `number_keys` | `"za"` (`R 1 500,00`) or `"en"` (`$1,500.00`): such text as numbers under `number_keys` (none: where `types` is on) |
+| `sort_keys` | jsonb's key order in `sc_xml_to_json`'s text, so it hashes as the stored jsonb |
+| `on_error` | also `"message"` (to_json(b), rows): `{"error": "why"}` in its place |
+
+| Function | Returns |
+|---|---|
+| `sc_xml_value(document xml\|text, path text, options jsonb = '{}')` | `text`: the first match's text (`"Result/Vin"`, `"V/@n"`), NULL when empty, nil or missing; reads only up to it. Options `nocase`, `trim`, `null_values`, `on_error` |
+| `sc_xml_keys(document xml\|text, options jsonb = '{}')` | `table(path text, type text, count integer)`: the JSON's keys, what they hold (`empty` for `""`, `{}`, `[]`) and how often |
+| `sc_json_as_xml(document json\|jsonb, options jsonb = '{}')` | `xml`: `sc_json_to_xml`'s XML, for `xpath()` |
+
+```sql
+SELECT sc_xml_value(reply, 'Result/VinOrChassis', '{"trim": true}') FROM ...;
+SELECT k.path, k.type, sum(k.count) FROM t, sc_xml_keys(t.reply) k GROUP BY 1, 2 ORDER BY 1;
+```
+
 That gives what a recursive PL/pgSQL cleaner over `sc_xml_to_jsonb(result)` gives, about 7 times as
 fast in all, and a little faster than the plain conversion (less to write): 3,000 eNaTIS replies took
 329 ms, against 361 ms unfiltered and 2,337 ms unfiltered then cleaned in PL/pgSQL.
@@ -765,11 +787,11 @@ writes aren't undone when the transaction rolls back.
   because `ereport()` `longjmp()`s past destructors.
 - `sql/sc_pglib.control` and the `sql/sc_pglib--*.sql` scripts are what `CREATE
   EXTENSION` reads: `sc_pglib--1.0.sql` (base64) and the updates `1.0--1.1`
-  (Redis), `1.1--1.2` (`hmget`, `hgetall`), `1.2--1.3` (sets), `1.3--1.4` (`sc_xlsx`), `1.4--1.5` (`sc_read_xlsx`), `1.5--1.6` (sheets as rows, `sc_xlsx_sheets`) `1.6--1.7` (`sc_csv`, `sc_read_csv`), `1.7--1.8` (`sc_mkdir`), `1.8--1.9` (`sc_csvzip`, `sc_read_csvzip`), `1.9--1.10` (`sc_csvzip` with several files), `1.10--1.11` (`sc_xlsx` with formatting) `1.11--1.12` (CSV gzipped, in an encoding and added to an archive; `sc_move`, `sc_list_files`, `sc_remove_log`), `1.12--1.13` (Firebase), `1.13--1.14` (Firebase foreign tables) `1.14--1.15` (`sc_fsc_emv`, `sc_fsc_solve_risk_prem`) `1.15--1.16` (`sc_oneweb`, `sc_oneweb_config`), `1.16--1.17` (`sc_csvgz`, `sc_read_csvgz`), `1.17--1.18` (text, bounces and HTTP) and `1.18--1.19` (XML and PHP serialize() as JSON, `src/sc_xml.cpp`) and `1.19--1.20` (`sc_xml_rows`, `sc_xml_is_xml`, `sc_json_to_xml`). They and the module install into the server's own directories
+  (Redis), `1.1--1.2` (`hmget`, `hgetall`), `1.2--1.3` (sets), `1.3--1.4` (`sc_xlsx`), `1.4--1.5` (`sc_read_xlsx`), `1.5--1.6` (sheets as rows, `sc_xlsx_sheets`) `1.6--1.7` (`sc_csv`, `sc_read_csv`), `1.7--1.8` (`sc_mkdir`), `1.8--1.9` (`sc_csvzip`, `sc_read_csvzip`), `1.9--1.10` (`sc_csvzip` with several files), `1.10--1.11` (`sc_xlsx` with formatting) `1.11--1.12` (CSV gzipped, in an encoding and added to an archive; `sc_move`, `sc_list_files`, `sc_remove_log`), `1.12--1.13` (Firebase), `1.13--1.14` (Firebase foreign tables) `1.14--1.15` (`sc_fsc_emv`, `sc_fsc_solve_risk_prem`) `1.15--1.16` (`sc_oneweb`, `sc_oneweb_config`), `1.16--1.17` (`sc_csvgz`, `sc_read_csvgz`), `1.17--1.18` (text, bounces and HTTP) and `1.18--1.19` (XML and PHP serialize() as JSON, `src/sc_xml.cpp`) and `1.19--1.20` (`sc_xml_rows`, `sc_xml_is_xml`, `sc_json_to_xml`) and `1.20--1.21` (`sc_xml_value`, `sc_xml_keys`, `sc_json_as_xml`). They and the module install into the server's own directories
   (`pg_config --sharedir`/extension and `--pkglibdir`).
-- The extension version (`1.20`) is separate from the package version. A package
+- The extension version (`1.21`) is separate from the package version. A package
   update replaces the module in place; adding or changing SQL objects needs a new
-  extension version with an update script (`sc_pglib--1.19--1.20.sql`), after which
+  extension version with an update script (`sc_pglib--1.20--1.21.sql`), after which
   databases run `ALTER EXTENSION sc_pglib UPDATE`.
 
 ## Building
