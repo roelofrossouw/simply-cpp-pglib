@@ -472,7 +472,7 @@ SELECT sc_read_dsn('/var/www/data/output/dsn/1234.eml') ->> 'Status';
 SELECT sc_http_get('https://csv.webfleet.com/extern', '{"action": "showVideoLink"}') -> 'json';
 ```
 
-## XML and PHP serialize() as JSON (since 1.19)
+## XML and PHP serialize() as JSON (since 1.19; cleaning since 1.23)
 
 Stored SOAP replies (xml or text columns) as `jsonb`, by sc-web's `sc::web::xml_to_json`: the
 converter sc-phplib's `SC\Xml::toJson()` uses, so a reply converted in PHP when it arrives and an old
@@ -499,6 +499,30 @@ name, at any depth; null when there's none), `arrays` (names that are always arr
 `true`/`false` and plain numbers such as `12.50` stay strings), `prefixes` (false), and `on_error`:
 `"error"` (the default) raises, `"null"` gives NULL, so a batch skips what isn't XML. A key it doesn't
 know is an error. The unserialize functions take `on_error` only.
+
+Since 1.23 the XML functions also clean as they convert, in the same pass (sc-web's
+`xml_json_filter`):
+
+| Option | Does |
+|---|---|
+| `strip_empty` | leaves out keys whose value is `null`, `""`, `{}` or `[]`, at every level, and what becomes empty with them (in arrays only `{}`/`[]` items go); nothing left: `null` |
+| `drop_keys` | patterns (`*`, `?`) on whole keys, attributes with their `@`: `["*FieldSpecified", "@type"]` |
+| `drop_values` | keys whose text is exactly one of these go: `["0001-01-01T00:00:00"]` |
+| `null_values` | text that is exactly one of these is `null` |
+| `trim` | spaces, tabs and line breaks around text and attribute values go |
+| `nested_xml` | an element's text that is itself an XML document becomes its JSON (same options, not `root`; four levels at most) |
+| `types` | also a list of key patterns: only those are typed |
+| `string_keys` | key patterns never typed (`["*Id"]` keeps leading zeros with `types: true`) |
+
+```sql
+SELECT sc_xml_to_jsonb(result, '{"on_error": "null", "strip_empty": true, "drop_keys": ["*FieldSpecified", "@xmlns*", "@type"],
+                                 "drop_values": ["0001-01-01T00:00:00"]}')
+  FROM vehicle.enatis_vehicle_data_raw;
+```
+
+That gives what a recursive PL/pgSQL cleaner over `sc_xml_to_jsonb(result)` gives, about 7 times as
+fast in all, and a little faster than the plain conversion (less to write): 3,000 eNaTIS replies took
+329 ms, against 361 ms unfiltered and 2,337 ms unfiltered then cleaned in PL/pgSQL.
 
 ```sql
 SELECT sc_xml_to_jsonb(result) -> 'GetVehicleInfoResponse' -> 'GetVehicleInfoResult' ->> 'ApplicationID'

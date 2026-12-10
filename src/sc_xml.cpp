@@ -6,8 +6,10 @@
 //   sc_php_unserialize(text, options jsonb = '{}') -> jsonb    serialize()'s text as json_encode() has it
 //   sc_php_unserialize_gz(text, options jsonb = '{}') -> jsonb base64(gzcompress(serialize(...)))
 //
-// The options are sc::web::xml_json_options by name: soap, root, arrays, types, prefixes; and on_error,
-// "error" (the default) or "null", for a batch that skips what can't be read. The text is read as the
+// The options are sc::web::xml_json_options by name: soap, root, arrays, types, prefixes; since 1.23
+// sc::web::xml_json_filter's: strip_empty, drop_keys, drop_values, null_values, trim, nested_xml,
+// string_keys, and types as a list of keys (its type_keys); and on_error, "error" (the default) or
+// "null", for a batch that skips what can't be read. The text is read as the
 // database's (converted to UTF-8 first when that's another encoding), whatever its declaration says.
 
 #include <cstring>
@@ -15,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 #include <sc/core/base64.h>
@@ -38,6 +41,7 @@ PG_FUNCTION_INFO_V1(sc_php_unserialize_gz);
 namespace {
     struct settings {
         sc::web::xml_json_options options;
+        sc::web::xml_json_filter filter;
         bool null_on_error = false;
     };
 
@@ -52,6 +56,19 @@ namespace {
                     if (!value.is_boolean()) throw std::invalid_argument{name + " must be true or false"};
                     target = value.get<bool>();
                 };
+                // A string or an array of strings
+                const auto list = [&](std::vector<std::string> &target, const nlohmann::json &from) {
+                    target.clear();
+                    if (from.is_string()) {
+                        target.push_back(from.get<std::string>());
+                        return;
+                    }
+                    if (!from.is_array()) throw std::invalid_argument{name + " must be a string or an array of strings"};
+                    for (const auto &item: from) {
+                        if (!item.is_string()) throw std::invalid_argument{name + " must be a string or an array of strings"};
+                        target.push_back(item.get<std::string>());
+                    }
+                };
                 if (name == "on_error") {
                     if (!value.is_string() || (value != "error" && value != "null"))
                         throw std::invalid_argument{R"(on_error must be "error" or "null")"};
@@ -59,23 +76,30 @@ namespace {
                 } else if (xml && name == "soap") {
                     flag(s.options.soap);
                 } else if (xml && name == "types") {
-                    flag(s.options.types);
+                    if (value.is_boolean()) flag(s.options.types);
+                    else if (value.is_string() || value.is_array()) list(s.filter.type_keys, value); // only these keys
+                    else throw std::invalid_argument{"types must be true, false or a list of keys"};
+                } else if (xml && name == "string_keys") {
+                    list(s.filter.string_keys, value);
+                } else if (xml && name == "strip_empty") {
+                    flag(s.filter.strip_empty);
+                } else if (xml && name == "trim") {
+                    flag(s.filter.trim);
+                } else if (xml && name == "nested_xml") {
+                    flag(s.filter.nested_xml);
+                } else if (xml && name == "drop_keys") {
+                    list(s.filter.drop_keys, value);
+                } else if (xml && name == "drop_values") {
+                    list(s.filter.drop_values, value);
+                } else if (xml && name == "null_values") {
+                    list(s.filter.null_values, value);
                 } else if (xml && name == "prefixes") {
                     flag(s.options.prefixes);
                 } else if (xml && name == "root") {
                     if (!value.is_string() && !value.is_null()) throw std::invalid_argument{"root must be an element's name"};
                     s.options.root = value.is_null() ? "" : value.get<std::string>();
                 } else if (xml && name == "arrays") {
-                    if (value.is_string()) {
-                        s.options.arrays = {value.get<std::string>()};
-                    } else if (value.is_array()) {
-                        for (const auto &item: value) {
-                            if (!item.is_string()) throw std::invalid_argument{"arrays must be elements' names"};
-                            s.options.arrays.push_back(item.get<std::string>());
-                        }
-                    } else {
-                        throw std::invalid_argument{"arrays must be elements' names"};
-                    }
+                    list(s.options.arrays, value);
                 } else {
                     throw std::invalid_argument{"unknown option " + name};
                 }
@@ -125,7 +149,7 @@ namespace {
             std::string json;
             switch (what) {
                 case kind::xml:
-                    json = sc::web::xml_to_json(input, s.options);
+                    json = sc::web::xml_to_json(input, s.options, s.filter);
                     break;
                 case kind::php:
                     json = sc::web::php_unserialize_json(input);
