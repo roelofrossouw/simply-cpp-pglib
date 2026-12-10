@@ -574,6 +574,8 @@ SELECT sc_xml_value(reply, 'Result/VinOrChassis', '{"trim": true}') FROM ...;
 SELECT k.path, k.type, sum(k.count) FROM t, sc_xml_keys(t.reply) k GROUP BY 1, 2 ORDER BY 1;
 ```
 
+A reply saved with a UTF-8 byte order mark before `<?xml` (TransUnion's from before mid-2024) converts fine; a caller's own "starts with `<`" check would reject it, so use `sc_xml_is_xml` instead.
+
 That gives what a recursive PL/pgSQL cleaner over `sc_xml_to_jsonb(result)` gives, about 7 times as
 fast in all, and a little faster than the plain conversion (less to write): 3,000 eNaTIS replies took
 329 ms, against 361 ms unfiltered and 2,337 ms unfiltered then cleaned in PL/pgSQL.
