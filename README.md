@@ -472,7 +472,7 @@ SELECT sc_read_dsn('/var/www/data/output/dsn/1234.eml') ->> 'Status';
 SELECT sc_http_get('https://csv.webfleet.com/extern', '{"action": "showVideoLink"}') -> 'json';
 ```
 
-## XML and PHP serialize() as JSON (since 1.19; cleaning since 1.23)
+## XML and PHP serialize() as JSON (since 1.19; cleaning since 1.23; shapes, rows and JSON as XML since 1.24)
 
 Stored SOAP replies (xml or text columns) as `jsonb`, by sc-web's `sc::web::xml_to_json`: the
 converter sc-phplib's `SC\Xml::toJson()` uses, so a reply converted in PHP when it arrives and an old
@@ -518,6 +518,38 @@ Since 1.23 the XML functions also clean as they convert, in the same pass (sc-we
 SELECT sc_xml_to_jsonb(result, '{"on_error": "null", "strip_empty": true, "drop_keys": ["*FieldSpecified", "@xmlns*", "@type"],
                                  "drop_values": ["0001-01-01T00:00:00"]}')
   FROM vehicle.enatis_vehicle_data_raw;
+```
+
+Since 1.24 (extension 1.20) they also shape it (sc-web's `xml_json_shape`), and there are rows, a
+well-formed check and the way back:
+
+| Option | Does |
+|---|---|
+| `root` | also a path of element names: `"Result/response"`, `"/Envelope/Body/R"` |
+| `root_fallback` | `root` missing: the whole document instead of `null` |
+| `keep_keys` | only keys these patterns match, and what holds them |
+| `unwrap` | `{"Vehicles":{"Vehicle":[...]}}` is `{"Vehicles":[...]}` |
+| `rename` | `{"pattern": "new key"}` |
+| `attribute_prefix`, `text_key`, `attributes` | `"@"`, `"#text"`, `true` |
+| `date_only` | `2024-05-01T00:00:00` (with `.000`, `Z`, `+02:00`) is `2024-05-01` |
+| `pretty` | indented (`sc_xml_to_json`; `jsonb` has its own layout) |
+| `max_bytes`, `max_depth` | larger or deeper is an error (`on_error` applies) |
+| `null_result` | `"null"`: SQL NULL where the result is JSON `null` (nothing left, no root) |
+
+Key patterns (`arrays`, `drop_keys`, `keep_keys`, `unwrap`, `rename`, `types`, `string_keys`) take
+paths too: `"Vehicle/Owner"` is an Owner key in a Vehicle key at any depth, `"/R/Id"` from the top.
+
+| Function | Returns |
+|---|---|
+| `sc_xml_rows(document xml\|text, element text, options jsonb = '{}')` | `setof jsonb`: each such element's value (a name or a path); with `strip_empty` empty ones left out |
+| `sc_xml_is_xml(document text)` | `boolean`: well-formed XML with a root |
+| `sc_json_to_xml(document json\|jsonb, options jsonb = '{}')` | `text`: options `root`, `soap`, `namespace`, `declaration` (true), `nil`, `attribute_prefix`, `text_key`, `pretty`, `on_error` |
+
+```sql
+SELECT r ->> 'OrgnlEndToEndId', r ->> 'TxSts' FROM isopain, sc_xml_rows(isopain.doc, 'TxInfAndSts') r;
+SELECT sc_xml_to_jsonb(response_xml, '{"root": "GetConvergedDataRequestResponse", "root_fallback": true,
+                                      "strip_empty": true, "null_result": "null"}') FROM ...;
+SELECT sc_json_to_xml('{"GetInfo": {"Id": "04"}}'::json, '{"soap": true, "namespace": "http://tempuri.org/"}');
 ```
 
 That gives what a recursive PL/pgSQL cleaner over `sc_xml_to_jsonb(result)` gives, about 7 times as
@@ -733,11 +765,11 @@ writes aren't undone when the transaction rolls back.
   because `ereport()` `longjmp()`s past destructors.
 - `sql/sc_pglib.control` and the `sql/sc_pglib--*.sql` scripts are what `CREATE
   EXTENSION` reads: `sc_pglib--1.0.sql` (base64) and the updates `1.0--1.1`
-  (Redis), `1.1--1.2` (`hmget`, `hgetall`), `1.2--1.3` (sets), `1.3--1.4` (`sc_xlsx`), `1.4--1.5` (`sc_read_xlsx`), `1.5--1.6` (sheets as rows, `sc_xlsx_sheets`) `1.6--1.7` (`sc_csv`, `sc_read_csv`), `1.7--1.8` (`sc_mkdir`), `1.8--1.9` (`sc_csvzip`, `sc_read_csvzip`), `1.9--1.10` (`sc_csvzip` with several files), `1.10--1.11` (`sc_xlsx` with formatting) `1.11--1.12` (CSV gzipped, in an encoding and added to an archive; `sc_move`, `sc_list_files`, `sc_remove_log`), `1.12--1.13` (Firebase), `1.13--1.14` (Firebase foreign tables) `1.14--1.15` (`sc_fsc_emv`, `sc_fsc_solve_risk_prem`) `1.15--1.16` (`sc_oneweb`, `sc_oneweb_config`), `1.16--1.17` (`sc_csvgz`, `sc_read_csvgz`), `1.17--1.18` (text, bounces and HTTP) and `1.18--1.19` (XML and PHP serialize() as JSON, `src/sc_xml.cpp`). They and the module install into the server's own directories
+  (Redis), `1.1--1.2` (`hmget`, `hgetall`), `1.2--1.3` (sets), `1.3--1.4` (`sc_xlsx`), `1.4--1.5` (`sc_read_xlsx`), `1.5--1.6` (sheets as rows, `sc_xlsx_sheets`) `1.6--1.7` (`sc_csv`, `sc_read_csv`), `1.7--1.8` (`sc_mkdir`), `1.8--1.9` (`sc_csvzip`, `sc_read_csvzip`), `1.9--1.10` (`sc_csvzip` with several files), `1.10--1.11` (`sc_xlsx` with formatting) `1.11--1.12` (CSV gzipped, in an encoding and added to an archive; `sc_move`, `sc_list_files`, `sc_remove_log`), `1.12--1.13` (Firebase), `1.13--1.14` (Firebase foreign tables) `1.14--1.15` (`sc_fsc_emv`, `sc_fsc_solve_risk_prem`) `1.15--1.16` (`sc_oneweb`, `sc_oneweb_config`), `1.16--1.17` (`sc_csvgz`, `sc_read_csvgz`), `1.17--1.18` (text, bounces and HTTP) and `1.18--1.19` (XML and PHP serialize() as JSON, `src/sc_xml.cpp`) and `1.19--1.20` (`sc_xml_rows`, `sc_xml_is_xml`, `sc_json_to_xml`). They and the module install into the server's own directories
   (`pg_config --sharedir`/extension and `--pkglibdir`).
-- The extension version (`1.19`) is separate from the package version. A package
+- The extension version (`1.20`) is separate from the package version. A package
   update replaces the module in place; adding or changing SQL objects needs a new
-  extension version with an update script (`sc_pglib--1.18--1.19.sql`), after which
+  extension version with an update script (`sc_pglib--1.19--1.20.sql`), after which
   databases run `ALTER EXTENSION sc_pglib UPDATE`.
 
 ## Building

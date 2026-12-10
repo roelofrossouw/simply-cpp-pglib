@@ -60,7 +60,7 @@ if [ "$major" -ge 18 ]; then
     check_extension=1
 else
     echo "PostgreSQL $major: running the extension scripts directly (CREATE EXTENSION of an uninstalled extension needs 18)"
-    for step in sc_pglib--1.0.sql sc_pglib--1.0--1.1.sql sc_pglib--1.1--1.2.sql sc_pglib--1.2--1.3.sql sc_pglib--1.3--1.4.sql sc_pglib--1.4--1.5.sql sc_pglib--1.5--1.6.sql sc_pglib--1.6--1.7.sql sc_pglib--1.7--1.8.sql sc_pglib--1.8--1.9.sql sc_pglib--1.9--1.10.sql sc_pglib--1.10--1.11.sql sc_pglib--1.11--1.12.sql sc_pglib--1.12--1.13.sql sc_pglib--1.13--1.14.sql sc_pglib--1.14--1.15.sql sc_pglib--1.15--1.16.sql sc_pglib--1.16--1.17.sql sc_pglib--1.17--1.18.sql sc_pglib--1.18--1.19.sql; do
+    for step in sc_pglib--1.0.sql sc_pglib--1.0--1.1.sql sc_pglib--1.1--1.2.sql sc_pglib--1.2--1.3.sql sc_pglib--1.3--1.4.sql sc_pglib--1.4--1.5.sql sc_pglib--1.5--1.6.sql sc_pglib--1.6--1.7.sql sc_pglib--1.7--1.8.sql sc_pglib--1.8--1.9.sql sc_pglib--1.9--1.10.sql sc_pglib--1.10--1.11.sql sc_pglib--1.11--1.12.sql sc_pglib--1.12--1.13.sql sc_pglib--1.13--1.14.sql sc_pglib--1.14--1.15.sql sc_pglib--1.15--1.16.sql sc_pglib--1.16--1.17.sql sc_pglib--1.17--1.18.sql sc_pglib--1.18--1.19.sql sc_pglib--1.19--1.20.sql; do
         sed -e '/^\\echo/d' -e "s|MODULE_PATHNAME|$library|g" "$sql_dir/$step" | psql_run
     done
     check_extension=0
@@ -112,6 +112,32 @@ check '{"R":{"Make":"X","Mass":1500,"Id":"0401","Items":{"Item":[{"Code":"A"}]},
 check '{"R":{"Date":"0001-01-01T00:00:00","DateFieldSpecified":"false","Make":{"@type":"t","#text":" X "},"Opt":null,"Mass":1500,"Id":"0401","Dash":"-","Items":{"Item":[{"Code":null},{"Code":"A"}]},"Doc":"<v><p>1</p></v>"}}' "select sc_xml_to_json('$clean', '{\"types\": [\"Mass\", \"p\"]}')"
 check 'null' "select sc_xml_to_jsonb('<a><b/></a>', '{\"strip_empty\": true}')"
 check '~drop_keys must be a string or an array of strings' "select sc_xml_to_jsonb('<a/>', '{\"drop_keys\": 1}')"
+# 1.24 / extension 1.20: shapes, rows, a well-formed check, JSON as XML
+shape='<r><Vehicles><Vehicle n="1"><Make>A</Make><Date>2024-05-01T00:00:00</Date><Id>01</Id></Vehicle><Vehicle n="2"><Make>B</Make></Vehicle></Vehicles><Other><Make>C</Make></Other></r>'
+check '{"r":{"cars":[{"_n":"1","Make":"A","Date":"2024-05-01","Id":"01"},{"_n":"2","Make":"B"}],"Other":{"Make":"C"}}}' "select sc_xml_to_json('$shape', '{\"unwrap\": \"Vehicles\", \"rename\": {\"Vehicles\": \"cars\"}, \"attribute_prefix\": \"_\", \"date_only\": true}')"
+check '{"r":{"Vehicles":{"Vehicle":[{"Make":"A"},{"Make":"B"}]}}}' "select sc_xml_to_json('$shape', '{\"keep_keys\": [\"Vehicle/Make\"]}')"
+check '{"Make":"C"}' "select sc_xml_to_json('$shape', '{\"root\": \"r/Other\"}')"
+check 't' "select sc_xml_to_jsonb('$shape', '{\"root\": \"missing\", \"root_fallback\": true, \"soap\": false, \"attributes\": true}') = sc_xml_to_jsonb('$shape')"
+check 't' "select sc_xml_to_jsonb('<a><b/></a>', '{\"strip_empty\": true, \"null_result\": \"null\"}') is null"
+check 'null' "select sc_xml_to_jsonb('<a><b/></a>', '{\"strip_empty\": true}')"
+check '~larger than 5 bytes' "select sc_xml_to_jsonb('<a>1</a>', '{\"max_bytes\": 5}')"
+check 't' "select sc_xml_to_jsonb('<a><b><c/></b></a>', '{\"max_depth\": 2, \"on_error\": \"null\"}') is null"
+check '{
+    "a": "1"
+}' "select sc_xml_to_json('<a>1</a>', '{\"pretty\": true}')"
+check '{"Id": "1", "Sts": "ACCP"}
+{"Id": "2"}' "select r from sc_xml_rows('<Doc><Tx><Id>1</Id><Sts>ACCP</Sts></Tx><Tx><Id>2</Id><Sts/></Tx></Doc>', 'Tx', '{\"strip_empty\": true}') r"
+check '2' "select count(*) from sc_xml_rows('<Doc><Tx/><Tx/></Doc>'::xml, 'Doc/Tx')"
+check '2' "select count(r) from (select sc_xml_rows('<Doc><Tx>1</Tx><Tx>2</Tx></Doc>', 'Tx') r) s"
+check '0' "select count(*) from sc_xml_rows('not xml', 'Tx', '{\"on_error\": \"null\"}')"
+check '~unknown option root' "select sc_xml_rows('<a/>', 'a', '{\"root\": \"a\"}')"
+check 't|f|f|f' "select sc_xml_is_xml('<a/>'), sc_xml_is_xml('error code: 522'), sc_xml_is_xml('<html><br></html>'), sc_xml_is_xml('false')"
+check '<a x="1"><b>2.50</b><b/><c>t</c></a>' "select sc_json_to_xml('{\"a\": {\"@x\": \"1\", \"b\": [2.50, null], \"c\": \"t\"}}'::json, '{\"declaration\": false}')"
+check '<?xml version="1.0" encoding="UTF-8"?><soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Body><Get xmlns="urn:x"><Id>04</Id></Get></soap:Body></soap:Envelope>' "select sc_json_to_xml('{\"Get\": {\"Id\": \"04\"}}'::jsonb, '{\"soap\": true, \"namespace\": \"urn:x\"}')"
+check '~sc_json_to_xml: sc::web: the JSON needs one key' "select sc_json_to_xml('{\"a\": 1, \"b\": 2}'::json)"
+check 't' "select sc_json_to_xml('{\"a\": 1, \"b\": 2}'::json, '{\"on_error\": \"null\"}') is null"
+check '{"a": {"b": ["1", "2"]}}' "select sc_xml_to_jsonb(sc_json_to_xml(sc_xml_to_json('<a><b>1</b><b>2</b></a>')))"
+check '~unknown option soap' "select sc_php_unserialize('N;', '{\"soap\": true}')"
 check '~unknown option colour' "select sc_xml_to_jsonb('<a/>', '{\"colour\": 1}')"
 check '~types must be true, false or a list of keys' "select sc_xml_to_jsonb('<a/>', '{\"types\": 1}')"
 check '~on_error must be' "select sc_xml_to_jsonb('<a><b></a>', '{\"on_error\": \"skip\"}')"
@@ -690,15 +716,15 @@ else
 fi
 
 if [ "$check_extension" = 1 ]; then
-    check "sc_pglib|1.19" "select extname, extversion from pg_extension where extname = 'sc_pglib'"
+    check "sc_pglib|1.20" "select extname, extversion from pg_extension where extname = 'sc_pglib'"
     check "" "set client_min_messages = warning; drop extension sc_pglib cascade"
-    check "f" "select exists (select 1 from pg_proc where proname like 'sc_base64%' or proname like 'sc_redis%' or proname like 'sc_firebase%' or proname in ('sc_xlsx', 'sc_read_xlsx', 'sc_mkdir', 'sc_xlsx_sheets', 'sc_csv', 'sc_read_csv', 'sc_csvzip', 'sc_read_csvzip', 'sc_csvgz', 'sc_read_csvgz', 'sc_move', 'sc_list_files', 'sc_remove_log', 'sc_fsc_emv', 'sc_fsc_solve_risk_prem', 'sc_oneweb', 'sc_oneweb_config', 'sc_html_encode', 'sc_html_decode', 'sc_uri_encode', 'sc_reverse_dns', 'sc_read_dsn', 'sc_read_text', 'sc_write_text', 'sc_http_get', 'sc_xml_to_json', 'sc_xml_to_jsonb', 'sc_php_unserialize', 'sc_php_unserialize_gz'))"
+    check "f" "select exists (select 1 from pg_proc where proname like 'sc_base64%' or proname like 'sc_redis%' or proname like 'sc_firebase%' or proname in ('sc_xlsx', 'sc_read_xlsx', 'sc_mkdir', 'sc_xlsx_sheets', 'sc_csv', 'sc_read_csv', 'sc_csvzip', 'sc_read_csvzip', 'sc_csvgz', 'sc_read_csvgz', 'sc_move', 'sc_list_files', 'sc_remove_log', 'sc_fsc_emv', 'sc_fsc_solve_risk_prem', 'sc_oneweb', 'sc_oneweb_config', 'sc_html_encode', 'sc_html_decode', 'sc_uri_encode', 'sc_reverse_dns', 'sc_read_dsn', 'sc_read_text', 'sc_write_text', 'sc_http_get', 'sc_xml_to_json', 'sc_xml_to_jsonb', 'sc_php_unserialize', 'sc_php_unserialize_gz', 'sc_xml_rows', 'sc_xml_is_xml', 'sc_json_to_xml'))"
     # Updating from 1.0, as an existing database does.
     check "" "create extension sc_pglib version '1.0'"
     check "f" "select exists (select 1 from pg_proc where proname = 'sc_redis_get')"
     # 1.14 gives sc_firebase a handler, which PostgreSQL warns about (no foreign tables exist yet).
     check "~changing the foreign-data wrapper handler" "alter extension sc_pglib update"
-    check "sc_pglib|1.19" "select extname, extversion from pg_extension where extname = 'sc_pglib'"
+    check "sc_pglib|1.20" "select extname, extversion from pg_extension where extname = 'sc_pglib'"
     check "t" "select exists (select 1 from pg_foreign_data_wrapper where fdwname = 'sc_redis')"
     check "t" "select exists (select 1 from pg_foreign_data_wrapper where fdwname = 'sc_firebase')"
     check "7" "select count(*) from pg_proc where proname like 'sc_firebase_%' and proname not in ('sc_firebase_validator', 'sc_firebase_fdw_handler')"
