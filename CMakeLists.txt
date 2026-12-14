@@ -27,7 +27,7 @@ find_or_install_package(sc-firebase simply-cpp-firebase-dev simply-cpp-firebase 
 find_or_install_package(sc-office simply-cpp-office-dev simply-cpp-office 4.0.0)
 # What 1web's plperlu and plpython3u functions did (sc_text.cpp): HTML entities, bounces, HTTP GET.
 find_or_install_package(sc-web simply-cpp-web-dev simply-cpp-web 3.5.0) # 3.2.0: xml_to_json, php_unserialize_json (sc_xml.cpp); 3.2.1: a byte order mark with a given encoding; 3.3.0: xml_json_filter (cleaning options, 1.23); 3.4.0: xml_json_shape, rows, is_xml, json_to_xml (1.24); 3.5.0: xml_json_extra, xml_value, xml_json_keys, xml_json_error, streamed rows (1.25)
-# zlib: sc_php_unserialize_gz inflates gzcompress()'d text.
+# zlib: sc_php_unserialize_gz inflates gzcompress()'d text; sc_gzip/sc_gunzip (sc_gzip.cpp).
 find_or_install_package(ZLIB zlib1g-dev zlib1g)
 find_or_install_package(sc-mime simply-cpp-mime-dev simply-cpp-mime 4.0.0)
 find_or_install_package(sc-http simply-cpp-http-dev simply-cpp-http 4.0.0)
@@ -102,7 +102,7 @@ message(STATUS "Building for ${SC_PGLIB_PG_VERSION} (${SC_PGLIB_PG_CONFIG})")
 # A module PostgreSQL loads with dlopen(), so no "lib" prefix and no link against the server:
 # its symbols resolve at load time. macOS needs that said explicitly, and PostgreSQL 16 and
 # later look for ".dylib" there.
-add_library(sc_pglib MODULE src/sc_pglib.cpp src/sc_redis.cpp src/sc_firebase.cpp src/firebase_rows.cpp src/sc_xlsx.cpp src/xlsx_format.cpp src/sc_files.cpp src/folders.cpp src/sc_fsc.cpp src/fsc/fsc.cpp src/sc_oneweb.cpp src/oneweb.cpp src/sc_text.cpp src/http_allowed.cpp src/sc_xml.cpp)
+add_library(sc_pglib MODULE src/sc_pglib.cpp src/sc_redis.cpp src/sc_firebase.cpp src/firebase_rows.cpp src/sc_xlsx.cpp src/xlsx_format.cpp src/sc_files.cpp src/folders.cpp src/sc_fsc.cpp src/fsc/fsc.cpp src/sc_oneweb.cpp src/oneweb.cpp src/sc_text.cpp src/http_allowed.cpp src/sc_xml.cpp src/sc_gzip.cpp)
 target_include_directories(sc_pglib PRIVATE "${SC_PGLIB_PG_INCLUDEDIR}")
 # sc::sc-redis-shared brings sc::sc-core-shared sc::sc-net-shared sc::sc-geometry-shared (base64) with it.
 target_link_libraries(sc_pglib PRIVATE sc::sc-redis-shared)
@@ -125,7 +125,7 @@ if (APPLE)
     endif ()
 endif ()
 
-set(SC_PGLIB_EXTENSION_FILES sql/sc_pglib.control sql/sc_pglib--1.0.sql sql/sc_pglib--1.0--1.1.sql sql/sc_pglib--1.1--1.2.sql sql/sc_pglib--1.2--1.3.sql sql/sc_pglib--1.3--1.4.sql sql/sc_pglib--1.4--1.5.sql sql/sc_pglib--1.5--1.6.sql sql/sc_pglib--1.6--1.7.sql sql/sc_pglib--1.7--1.8.sql sql/sc_pglib--1.8--1.9.sql sql/sc_pglib--1.9--1.10.sql sql/sc_pglib--1.10--1.11.sql sql/sc_pglib--1.11--1.12.sql sql/sc_pglib--1.12--1.13.sql sql/sc_pglib--1.13--1.14.sql sql/sc_pglib--1.14--1.15.sql sql/sc_pglib--1.15--1.16.sql sql/sc_pglib--1.16--1.17.sql sql/sc_pglib--1.17--1.18.sql sql/sc_pglib--1.18--1.19.sql sql/sc_pglib--1.19--1.20.sql sql/sc_pglib--1.20--1.21.sql)
+set(SC_PGLIB_EXTENSION_FILES sql/sc_pglib.control sql/sc_pglib--1.0.sql sql/sc_pglib--1.0--1.1.sql sql/sc_pglib--1.1--1.2.sql sql/sc_pglib--1.2--1.3.sql sql/sc_pglib--1.3--1.4.sql sql/sc_pglib--1.4--1.5.sql sql/sc_pglib--1.5--1.6.sql sql/sc_pglib--1.6--1.7.sql sql/sc_pglib--1.7--1.8.sql sql/sc_pglib--1.8--1.9.sql sql/sc_pglib--1.9--1.10.sql sql/sc_pglib--1.10--1.11.sql sql/sc_pglib--1.11--1.12.sql sql/sc_pglib--1.12--1.13.sql sql/sc_pglib--1.13--1.14.sql sql/sc_pglib--1.14--1.15.sql sql/sc_pglib--1.15--1.16.sql sql/sc_pglib--1.16--1.17.sql sql/sc_pglib--1.17--1.18.sql sql/sc_pglib--1.18--1.19.sql sql/sc_pglib--1.19--1.20.sql sql/sc_pglib--1.20--1.21.sql sql/sc_pglib--1.21--1.22.sql)
 if (SC_PGLIB_INSTALL)
     install(TARGETS sc_pglib LIBRARY DESTINATION "${SC_PGLIB_PG_PKGLIBDIR}" COMPONENT runtime)
     install(FILES ${SC_PGLIB_EXTENSION_FILES} DESTINATION "${SC_PGLIB_PG_SHAREDIR}/extension" COMPONENT runtime)

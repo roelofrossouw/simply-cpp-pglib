@@ -60,7 +60,7 @@ if [ "$major" -ge 18 ]; then
     check_extension=1
 else
     echo "PostgreSQL $major: running the extension scripts directly (CREATE EXTENSION of an uninstalled extension needs 18)"
-    for step in sc_pglib--1.0.sql sc_pglib--1.0--1.1.sql sc_pglib--1.1--1.2.sql sc_pglib--1.2--1.3.sql sc_pglib--1.3--1.4.sql sc_pglib--1.4--1.5.sql sc_pglib--1.5--1.6.sql sc_pglib--1.6--1.7.sql sc_pglib--1.7--1.8.sql sc_pglib--1.8--1.9.sql sc_pglib--1.9--1.10.sql sc_pglib--1.10--1.11.sql sc_pglib--1.11--1.12.sql sc_pglib--1.12--1.13.sql sc_pglib--1.13--1.14.sql sc_pglib--1.14--1.15.sql sc_pglib--1.15--1.16.sql sc_pglib--1.16--1.17.sql sc_pglib--1.17--1.18.sql sc_pglib--1.18--1.19.sql sc_pglib--1.19--1.20.sql sc_pglib--1.20--1.21.sql; do
+    for step in sc_pglib--1.0.sql sc_pglib--1.0--1.1.sql sc_pglib--1.1--1.2.sql sc_pglib--1.2--1.3.sql sc_pglib--1.3--1.4.sql sc_pglib--1.4--1.5.sql sc_pglib--1.5--1.6.sql sc_pglib--1.6--1.7.sql sc_pglib--1.7--1.8.sql sc_pglib--1.8--1.9.sql sc_pglib--1.9--1.10.sql sc_pglib--1.10--1.11.sql sc_pglib--1.11--1.12.sql sc_pglib--1.12--1.13.sql sc_pglib--1.13--1.14.sql sc_pglib--1.14--1.15.sql sc_pglib--1.15--1.16.sql sc_pglib--1.16--1.17.sql sc_pglib--1.17--1.18.sql sc_pglib--1.18--1.19.sql sc_pglib--1.19--1.20.sql sc_pglib--1.20--1.21.sql sc_pglib--1.21--1.22.sql; do
         sed -e '/^\\echo/d' -e "s|MODULE_PATHNAME|$library|g" "$sql_dir/$step" | psql_run
     done
     check_extension=0
@@ -177,6 +177,35 @@ check 't' "select sc_php_unserialize('x', '{\"on_error\": \"null\"}') is null"
 # base64(gzcompress('a:1:{s:6:"Result";a:1:{s:8:"response";s:8:"<a>1</a>";}}')), as PHP writes it
 check '"1"' "select sc_xml_to_jsonb(sc_php_unserialize_gz('eJxLtDK0qi62MrNSCkotLs0pUbJOhIhYWCkVpRYX5OcVpypZg7k2iXaGNvqJdkrWtbUA3eIQ2Q==') -> 'Result' ->> 'response', '{\"root\": \"a\"}')"
 check '~not gzcompress' "select sc_php_unserialize_gz('aGVsbG8=')"
+
+# --- One value gzipped and gunzipped (1.22) ---
+check '\x1f8b08' "select substr(sc_gzip('x'::bytea), 1, 3)"
+check 't' "select sc_gunzip(sc_gzip('\x00ff10e9'::bytea)) = '\x00ff10e9'::bytea"
+check 'café ✓' "select sc_gunzip_text(sc_gzip('café ✓'))"
+check '\x' "select sc_gunzip(sc_gzip(''::bytea))"
+check 'hello' "select sc_gunzip_text('\x1f8b0800000000000003cb48cdc9c9070086a6103605000000')"
+check 'hello' "select sc_gunzip_text('\x789ccb48cdc9c90700062c0215')"
+check 'abcd' "select sc_gunzip_text(sc_gzip('ab') || sc_gzip('cd'))"
+check '10000000' "select length(sc_gunzip(sc_gzip(repeat('x', 10000000))))"
+check 't' "select length(sc_gzip(repeat('abc', 1000), 9)) < length(sc_gzip(repeat('abc', 1000), 1)) and length(sc_gzip(repeat('abc', 1000), 0)) > 3000"
+check 't' "select sc_gzip(null::bytea) is null and sc_gzip(null::text) is null and sc_gunzip(null) is null and sc_gunzip_text(null) is null and sc_gzip('x', null) is null"
+check '100000' "select length(sc_gunzip(sc_gzip(repeat('x', 100000)), 100000))"
+check '~ERROR:  sc_gunzip: the data decompresses to more than max_size (99999 bytes)' "select sc_gunzip(sc_gzip(repeat('x', 100000)), 99999)"
+check '~ERROR:  sc_gunzip: not gzip or zlib data' "select sc_gunzip('\x0102')"
+check '~ERROR:  sc_gunzip: not gzip or zlib data' "select sc_gunzip('')"
+check '~ERROR:  sc_gunzip: corrupt gzip data (it ends early)' "select sc_gunzip(substr(sc_gzip(repeat('x', 1000)), 1, 15))"
+check '~ERROR:  sc_gunzip: corrupt gzip data' "select sc_gunzip(overlay(sc_gzip('hello hello hello') placing '\xffff' from 12 for 2))"
+check '~ERROR:  sc_gunzip: corrupt gzip data (data after the end of the stream)' "select sc_gunzip(sc_gzip('ab') || '\x00'::bytea)"
+check '~ERROR:  sc_gunzip_text: corrupt zlib data' "select sc_gunzip_text('\x789ccb48cdc9c907')"
+check '~ERROR:  invalid byte sequence for encoding "UTF8"' "select sc_gunzip_text(sc_gzip('\xff'::bytea))"
+check '~ERROR:  invalid byte sequence for encoding "UTF8": 0x00' "select sc_gunzip_text(sc_gzip('\x00'::bytea))"
+check '~ERROR:  sc_gzip: level must be -1' "select sc_gzip('x', 10)"
+check '~ERROR:  sc_gunzip: max_size can' "select sc_gunzip(sc_gzip('x'), -1)"
+check '~NOTICE:  22P03' "do \$\$ begin perform sc_gunzip('\x0102'); exception when others then raise notice '%', sqlstate; end \$\$" 
+if command -v xxd >/dev/null && command -v gunzip >/dev/null; then
+    actual=$(psql_run -c "select encode(sc_gzip('gunzip reads this'), 'hex')" | xxd -r -p | gunzip)
+    if [ "$actual" == "gunzip reads this" ]; then echo "ok: gunzip reads sc_gzip"; else echo "FAILED: gunzip read: $actual"; failures=$((failures + 1)); fi
+fi
 
 # --- Redis ---
 # session <sql on stdin>: runs it in one session (so it shares the cached Redis clients), with
@@ -745,15 +774,15 @@ else
 fi
 
 if [ "$check_extension" = 1 ]; then
-    check "sc_pglib|1.21" "select extname, extversion from pg_extension where extname = 'sc_pglib'"
+    check "sc_pglib|1.22" "select extname, extversion from pg_extension where extname = 'sc_pglib'"
     check "" "set client_min_messages = warning; drop extension sc_pglib cascade"
-    check "f" "select exists (select 1 from pg_proc where proname like 'sc_base64%' or proname like 'sc_redis%' or proname like 'sc_firebase%' or proname in ('sc_xlsx', 'sc_read_xlsx', 'sc_mkdir', 'sc_xlsx_sheets', 'sc_csv', 'sc_read_csv', 'sc_csvzip', 'sc_read_csvzip', 'sc_csvgz', 'sc_read_csvgz', 'sc_move', 'sc_list_files', 'sc_remove_log', 'sc_fsc_emv', 'sc_fsc_solve_risk_prem', 'sc_oneweb', 'sc_oneweb_config', 'sc_html_encode', 'sc_html_decode', 'sc_uri_encode', 'sc_reverse_dns', 'sc_read_dsn', 'sc_read_text', 'sc_write_text', 'sc_http_get', 'sc_xml_to_json', 'sc_xml_to_jsonb', 'sc_php_unserialize', 'sc_php_unserialize_gz', 'sc_xml_rows', 'sc_xml_is_xml', 'sc_json_to_xml', 'sc_json_as_xml', 'sc_xml_value', 'sc_xml_keys'))"
+    check "f" "select exists (select 1 from pg_proc where proname like 'sc_base64%' or proname like 'sc_redis%' or proname like 'sc_firebase%' or proname in ('sc_xlsx', 'sc_read_xlsx', 'sc_mkdir', 'sc_xlsx_sheets', 'sc_csv', 'sc_read_csv', 'sc_csvzip', 'sc_read_csvzip', 'sc_csvgz', 'sc_read_csvgz', 'sc_move', 'sc_list_files', 'sc_remove_log', 'sc_fsc_emv', 'sc_fsc_solve_risk_prem', 'sc_oneweb', 'sc_oneweb_config', 'sc_html_encode', 'sc_html_decode', 'sc_uri_encode', 'sc_reverse_dns', 'sc_read_dsn', 'sc_read_text', 'sc_write_text', 'sc_http_get', 'sc_xml_to_json', 'sc_xml_to_jsonb', 'sc_php_unserialize', 'sc_php_unserialize_gz', 'sc_xml_rows', 'sc_xml_is_xml', 'sc_json_to_xml', 'sc_json_as_xml', 'sc_xml_value', 'sc_xml_keys', 'sc_gzip', 'sc_gunzip', 'sc_gunzip_text'))"
     # Updating from 1.0, as an existing database does.
     check "" "create extension sc_pglib version '1.0'"
     check "f" "select exists (select 1 from pg_proc where proname = 'sc_redis_get')"
     # 1.14 gives sc_firebase a handler, which PostgreSQL warns about (no foreign tables exist yet).
     check "~changing the foreign-data wrapper handler" "alter extension sc_pglib update"
-    check "sc_pglib|1.21" "select extname, extversion from pg_extension where extname = 'sc_pglib'"
+    check "sc_pglib|1.22" "select extname, extversion from pg_extension where extname = 'sc_pglib'"
     check "t" "select exists (select 1 from pg_foreign_data_wrapper where fdwname = 'sc_redis')"
     check "t" "select exists (select 1 from pg_foreign_data_wrapper where fdwname = 'sc_firebase')"
     check "7" "select count(*) from pg_proc where proname like 'sc_firebase_%' and proname not in ('sc_firebase_validator', 'sc_firebase_fdw_handler')"
@@ -769,6 +798,7 @@ if [ "$check_extension" = 1 ]; then
     check "2" "select count(*) from pg_proc where proname in ('sc_oneweb', 'sc_oneweb_config')"
     check "8" "select count(*) from pg_proc where proname in ('sc_html_encode', 'sc_html_decode', 'sc_uri_encode', 'sc_reverse_dns', 'sc_read_dsn', 'sc_read_text', 'sc_write_text', 'sc_http_get')"
     check "6" "select count(*) from pg_proc where proname in ('sc_xml_to_json', 'sc_xml_to_jsonb', 'sc_php_unserialize', 'sc_php_unserialize_gz') and provolatile = 'i' and proisstrict and proparallel = 's'"
+    check "4" "select count(*) from pg_proc where proname in ('sc_gzip', 'sc_gunzip', 'sc_gunzip_text') and provolatile = 'i' and proisstrict and proparallel = 's'"
 fi
 
 if [ "$failures" -ne 0 ]; then

@@ -594,6 +594,30 @@ reply about 90 µs, on one core of a build server (Xeon Silver 4509Y, PostgreSQL
 11,000 replies a second a core. `xpath('//*', ...)` alone takes about 540 µs on the same eNaTIS
 replies.
 
+## One value gzipped (extension 1.22, sc-pglib 1.26)
+
+For compressed `bytea` columns: gzip -6 is often a third smaller than PostgreSQL's own TOAST
+compression on XML and JSON.
+
+| Function | Returns |
+|---|---|
+| `sc_gzip(data bytea, level integer = 6)` | `bytea`: a gzip stream (RFC 1952), which PHP `gzdecode()` and `gunzip` read. Level -1 (zlib's default) or 0 (stored) to 9 |
+| `sc_gzip(data text, level integer = 6)` | `bytea`: the text's UTF-8 bytes, gzipped |
+| `sc_gunzip(data bytea, max_size bigint = 1073741819)` | `bytea`: gzip (members one after another too) or zlib data (PHP `gzcompress()`), told apart by the header |
+| `sc_gunzip_text(data bytea, max_size bigint = 1073741819)` | `text`: the same, read as UTF-8 into the database's encoding |
+
+All are immutable, strict (NULL in, NULL out) and parallel safe. Raw deflate (PHP `gzdeflate()`)
+has no header and isn't read. Decompressing never makes more than `max_size` bytes, so a small
+"gzip bomb" raises instead of filling memory; the default is the largest value PostgreSQL holds.
+Errors: corrupt, truncated or unknown data `22P03` (invalid_binary_representation), a result
+past `max_size` or 1 GB `54000` (program_limit_exceeded), a bad level or max_size `22023`, and
+invalid UTF-8 (or a NUL byte) in `sc_gunzip_text` PostgreSQL's own `22021`.
+
+```sql
+UPDATE cache.webservice SET result_gz = sc_gzip(result) WHERE result_gz IS NULL;
+SELECT sc_gunzip_text(result_gz, 50000000) FROM cache.webservice WHERE id = 1;
+```
+
 ## Redis
 
 `sc_pglib` talks to Redis (standalone or Cluster) through `sc::redis::client`, mainly
